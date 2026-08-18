@@ -143,8 +143,9 @@ cp .env.example .env
 TAVILY_API_KEY=your_actual_tavily_key
 ```
 
-Without a key the backend still runs, but research falls back to Tavily's
-rate-limited keyless mode and the dashboard shows a notice.
+A key is optional. Without one the backend runs research in Tavily's keyless
+mode, which works but is rate limited - the dashboard behaves the same either
+way, and only reports the limit if a search actually hits it.
 
 **Never upload `.env` to GitHub.**
 
@@ -183,8 +184,8 @@ The page calls the backend at `http://127.0.0.1:8000`. If you run the backend on
 a different host or port, update `API_BASE` at the top of the `<script>` block in
 `index.html`.
 
-On load the page calls `/health` and shows a banner if the backend is
-unreachable or if no Tavily key is configured.
+On load the page calls `/health` and shows a banner only if the backend is
+unreachable.
 
 Enter a product's:
 
@@ -195,6 +196,26 @@ Enter a product's:
 Then click:
 
 **Generate Product Intelligence**
+
+## 📈 Scoring
+
+Three numbers are reported, and each measures a different thing.
+
+**Relevance (0-100, per source)** - how useful one page is for this product.
+Blended from Tavily's semantic score (45%), whether the MPN appears in the
+title or body (20%), the brand (10%), what kind of site it is (15%: the
+manufacturer's own domain outranks a distributor, which outranks a retail
+listing, which outranks a video or forum page) and how many specification
+terms the page contains (10%). Sources are returned highest score first.
+
+**Confidence** - how well the sources back up the extracted data: the strength
+of the best source, the average of the top three, how many independent domains
+agree, and whether any specification could actually be read out of them.
+
+**Completeness** - how much of the product record got filled in: specifications
+found, whether the category was identified specifically, features detected,
+applications, and keywords. It ignores source quality entirely, which is what
+keeps it a separate reading from confidence.
 
 ## 🧪 Example
 

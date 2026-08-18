@@ -1,4 +1,7 @@
 import os
+import re
+from urllib.parse import urlparse
+
 from dotenv import load_dotenv
 from tavily import TavilyClient
 
@@ -37,6 +40,156 @@ def api_key():
     return key
 
 
+# How much each source carries for product data. A manufacturer page states
+# specifications first-hand, a distributor or datasheet page usually repeats
+# them accurately, a retail listing partially, and a video or forum page
+# rarely states them at all.
+
+DATASHEET_DOMAINS = (
+    "digikey", "mouser", "rs-online", "farnell", "newark", "alldatasheet",
+    "octopart", "grainger", "radwell", "conrad", "elfa", "distrelec"
+)
+
+RETAIL_DOMAINS = (
+    "amazon", "walmart", "ebay", "homedepot", "lowes", "flipkart",
+    "industrybuying", "toolstation", "screwfix", "alibaba", "indiamart"
+)
+
+LOW_SIGNAL_DOMAINS = (
+    "youtube", "facebook", "instagram", "twitter", "x.com", "reddit",
+    "pinterest", "tiktok", "quora", "linkedin"
+)
+
+SPEC_TERMS = (
+    "voltage", "volt", "watt", "rpm", "weight", "dimension", "torque",
+    "capacity", "chuck", "speed", "power", "battery"
+)
+
+# Relevance is a blend of signals rather than a single test, so two sources
+# that both mention the product still separate by how usable they are.
+RELEVANCE_WEIGHTS = {
+    "semantic": 0.45,
+    "mpn": 0.20,
+    "brand": 0.10,
+    "domain": 0.15,
+    "specs": 0.10
+}
+
+
+def normalize(value):
+
+    # Part numbers are printed with different spacing and punctuation
+    # ("GSR 120-LI", "GSR120 Li"), so compare on letters and digits only.
+
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+def domain_of(url):
+
+    host = urlparse(str(url or "")).netloc.lower()
+
+    if host.startswith("www."):
+        host = host[4:]
+
+    return host
+
+
+def domain_weight(domain, brand):
+
+    brand_key = normalize(brand)
+
+    if brand_key and brand_key in normalize(domain):
+        return 1.0
+
+    if any(name in domain for name in DATASHEET_DOMAINS):
+        return 0.85
+
+    if any(name in domain for name in RETAIL_DOMAINS):
+        return 0.60
+
+    if any(name in domain for name in LOW_SIGNAL_DOMAINS):
+        return 0.20
+
+    return 0.45
+
+
+def match_strength(term, title, content):
+
+    key = normalize(term)
+
+    if not key:
+        return 0.0
+
+    if key in normalize(title):
+        return 1.0
+
+    if key in normalize(content):
+        return 0.60
+
+    # The exact string is absent, so fall back to its parts: a page listing
+    # "GSR 120" for the "GSR 120-LI" is still about the product.
+
+    tokens = [
+        normalize(token)
+        for token in re.split(r"[\s\-_/,]+", str(term))
+        if len(normalize(token)) >= 3
+    ]
+
+    haystack = normalize(title + " " + content)
+
+    if not tokens:
+        return 0.0
+
+    matched = [token for token in tokens if token in haystack]
+
+    if len(matched) == len(tokens):
+        return 0.50
+
+    if matched:
+        return 0.25
+
+    return 0.0
+
+
+def spec_density(text):
+
+    lowered = text.lower()
+
+    hits = sum(1 for term in SPEC_TERMS if term in lowered)
+
+    return min(hits / 6.0, 1.0)
+
+
+def score_source(source, brand, mpn):
+
+    title = source.get("title", "")
+    content = source.get("content", "")
+
+    # Tavily's own semantic score, kept as the largest single signal.
+    raw = source.get("semantic_score")
+
+    semantic = (
+        max(0.0, min(float(raw), 1.0))
+        if isinstance(raw, (int, float))
+        else 0.5
+    )
+
+    signals = {
+        "semantic": round(semantic, 4),
+        "mpn": match_strength(mpn, title, content),
+        "brand": match_strength(brand, title, content),
+        "domain": domain_weight(source.get("domain", ""), brand),
+        "specs": round(spec_density(title + " " + content), 4)
+    }
+
+    total = sum(
+        RELEVANCE_WEIGHTS[name] * value
+        for name, value in signals.items()
+    )
+
+    return int(round(min(total, 1.0) * 100)), signals
+
+
 def build_search_query(brand, mpn, description):
     return f"{brand} {mpn} {description}"
 
@@ -53,7 +206,7 @@ def search_sources(brand, mpn, description):
         response = get_client().search(
             query=query,
             search_depth="basic",
-            max_results=5
+            max_results=8
         )
 
     except ResearchError:
@@ -65,9 +218,8 @@ def search_sources(brand, mpn, description):
 
         if not api_key():
             hint = (
-                " No TAVILY_API_KEY is set, so the request ran in Tavily's "
-                "rate-limited keyless mode. Copy .env.example to .env and "
-                "add your Tavily key."
+                " The request ran in Tavily's keyless mode, which is rate "
+                "limited. Add TAVILY_API_KEY to .env for higher limits."
             )
 
         message = str(error).rstrip(".")
@@ -80,11 +232,15 @@ def search_sources(brand, mpn, description):
 
     for item in response.get("results", []):
 
+        url = item.get("url", "")
+
         results.append({
-            "title": item.get("title") or item.get("url", "Untitled source"),
-            "url": item.get("url", ""),
+            "title": item.get("title") or url or "Untitled source",
+            "url": url,
+            "domain": domain_of(url),
             "source_type": "web",
-            "content": item.get("content") or ""
+            "content": item.get("content") or "",
+            "semantic_score": item.get("score")
         })
 
     return query, results
@@ -96,25 +252,25 @@ def rank_sources(results, brand, mpn):
 
     for source in results:
 
-        score = 0
+        relevance, signals = score_source(
+            source,
+            brand,
+            mpn
+        )
 
-        content = (
-            source["content"] + " " +
-            source["title"]
-        ).lower()
-
-        if brand.lower() in content:
-            score += 30
-
-        if mpn.lower() in content:
-            score += 40
-
-        source["relevance"] = score
+        source["relevance"] = relevance
+        source["relevance_signals"] = signals
 
         ranked.append(source)
 
+    # Highest relevance first, with the raw semantic score breaking ties so
+    # the order stays stable instead of depending on Tavily's ordering.
+
     ranked.sort(
-        key=lambda x: x["relevance"],
+        key=lambda item: (
+            item["relevance"],
+            item["relevance_signals"]["semantic"]
+        ),
         reverse=True
     )
 

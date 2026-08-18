@@ -170,9 +170,24 @@
             font-weight: bold;
         }
 
+        /* Says what the number above measures, so confidence and
+           completeness read as two different things. */
+        .quality-note {
+            margin-top: 8px;
+            font-size: 12px;
+            line-height: 1.4;
+            color: #7f8c8d;
+        }
+
+        .section-note {
+            margin: 0 0 14px;
+            font-size: 13px;
+            color: #7f8c8d;
+        }
+
         .source {
             margin: 10px 0;
-            padding: 10px;
+            padding: 12px;
             background: #f8f9f9;
             border-radius: 6px;
         }
@@ -180,6 +195,59 @@
         .source a {
             color: #2874a6;
             text-decoration: none;
+        }
+
+        .source-head {
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+        }
+
+        .source-rank {
+            flex: 0 0 auto;
+            min-width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: #d6eaf8;
+            color: #1f618d;
+            font-size: 12px;
+            font-weight: bold;
+            text-align: center;
+            line-height: 22px;
+        }
+
+        .source-domain {
+            margin: 4px 0 0 32px;
+            font-size: 12px;
+            color: #7f8c8d;
+        }
+
+        .relevance {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 8px 0 0 32px;
+        }
+
+        .relevance-bar {
+            flex: 1 1 auto;
+            height: 6px;
+            border-radius: 3px;
+            background: #e5e8e8;
+            overflow: hidden;
+        }
+
+        .relevance-fill {
+            height: 100%;
+            border-radius: 3px;
+            background: #2874a6;
+        }
+
+        .relevance-value {
+            flex: 0 0 auto;
+            font-size: 12px;
+            font-weight: bold;
+            color: #566573;
         }
 
         @media(max-width: 700px) {
@@ -384,20 +452,13 @@ async function checkBackend() {
             throw new Error("Unhealthy");
         }
 
-        const health = await response.json();
+        // The body is read so an unhealthy backend still fails here rather
+        // than at search time. A missing TAVILY_API_KEY is deliberately not
+        // reported: research runs in Tavily's keyless mode, and the only
+        // moment that limit matters is when a search actually hits it, where
+        // /product reports it in the error card.
 
-        if (!health.research_configured) {
-
-            showBanner(
-                "Backend is running, but TAVILY_API_KEY is not set. " +
-                "Research will use Tavily's rate-limited keyless mode. " +
-                "Copy .env.example to .env and add your key for reliable results.",
-                false
-            );
-
-            return;
-
-        }
+        await response.json();
 
         showBanner("");
 
@@ -571,6 +632,19 @@ function listOrEmpty(items, emptyText) {
 }
 
 
+function relevanceOf(source) {
+
+    const value = Number(source.relevance);
+
+    if (!Number.isFinite(value)) {
+        return 0;
+    }
+
+    return Math.max(0, Math.min(Math.round(value), 100));
+
+}
+
+
 function displayResult(data) {
 
     const product =
@@ -585,6 +659,26 @@ function displayResult(data) {
 
     const specifications =
         Object.entries(data.specifications || {});
+
+
+    // The backend already ranks sources, but sorting here as well means the
+    // list is highest-relevance-first even against an older API response.
+
+    const sources =
+        (data.sources || [])
+            .slice()
+            .sort(
+                (first, second) =>
+                    relevanceOf(second) - relevanceOf(first)
+            );
+
+
+    const domainCount =
+        new Set(
+            sources.map(
+                source => source.domain || source.url
+            )
+        ).size;
 
 
     let html = `
@@ -703,6 +797,11 @@ function displayResult(data) {
                         Confidence
                     </div>
 
+                    <div class="quality-note">
+                        How strongly the sources back up
+                        what was extracted
+                    </div>
+
                 </div>
 
 
@@ -720,6 +819,11 @@ function displayResult(data) {
                         Completeness
                     </div>
 
+                    <div class="quality-note">
+                        How much of the product record
+                        got filled in
+                    </div>
+
                 </div>
 
 
@@ -733,6 +837,11 @@ function displayResult(data) {
 
                     <div>
                         Sources
+                    </div>
+
+                    <div class="quality-note">
+                        ${domainCount} independent
+                        ${domainCount === 1 ? "site" : "sites"} used
                     </div>
 
                 </div>
@@ -769,26 +878,55 @@ function displayResult(data) {
             <h2>🔗 Research Sources</h2>
 
             ${
-                (data.sources || []).length === 0
+                sources.length === 0
                 ? `<p class="empty">No sources were returned for this query.</p>`
-                : data.sources.map(
+                : `<p class="section-note">
+                        Ranked by relevance to
+                        ${escapeHtml(product.brand)} ${escapeHtml(product.mpn)},
+                        strongest first.
+                   </p>` +
+                   sources.map(
 
-                    source => `
+                    (source, index) => `
 
                         <div class="source">
 
-                            <a
-                                href="${escapeHtml(source.url)}"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                            >
-                                ${escapeHtml(source.title)}
-                            </a>
+                            <div class="source-head">
 
-                            <br>
+                                <span class="source-rank">
+                                    ${index + 1}
+                                </span>
 
-                            Relevance score:
-                            ${escapeHtml(source.relevance)}
+                                <a
+                                    href="${escapeHtml(source.url)}"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                >
+                                    ${escapeHtml(source.title)}
+                                </a>
+
+                            </div>
+
+                            <div class="source-domain">
+                                ${escapeHtml(source.domain || "")}
+                            </div>
+
+                            <div class="relevance">
+
+                                <div class="relevance-bar">
+
+                                    <div
+                                        class="relevance-fill"
+                                        style="width: ${relevanceOf(source)}%"
+                                    ></div>
+
+                                </div>
+
+                                <span class="relevance-value">
+                                    ${relevanceOf(source)} / 100
+                                </span>
+
+                            </div>
 
                         </div>
 

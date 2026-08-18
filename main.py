@@ -47,6 +47,7 @@ class Quality(BaseModel):
 class Source(BaseModel):
     title: str
     url: str
+    domain: str
     relevance: int
 
 
