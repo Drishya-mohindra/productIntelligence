@@ -21,13 +21,48 @@ The system researches relevant web sources, extracts useful product information,
 * 🔎 Automated product web research
 * 🏷️ Product identification using brand and MPN
 * 📂 Product category classification
-* ⚙️ Specification extraction
+* ⚙️ Specification extraction, normalised to a single unit per field
 * ✨ Feature extraction
 * 🏭 Application identification
 * 🔑 Keyword generation
 * 📊 Confidence and completeness scoring
-* 🔗 Research source references
-* 🖥️ Interactive web dashboard
+* 🧾 Per-source score breakdown - every relevance number can be opened up
+* 🔗 Research source references, tiered by what kind of site they are
+* 📤 Record export as JSON, or as a printable report
+* 🖥️ Interactive dashboard, light and dark
+
+## 🖥️ The dashboard
+
+The page is a two-pane workspace: the research form stays pinned on the left
+while results build on the right.
+
+**Nothing is presented as a bare number.** Each reading says what it measures
+and what backs it:
+
+* **Confidence and completeness** are shown as separate meters, each with a
+  written verdict (Strong / Moderate / Weak) next to the ring, so the reading
+  never depends on colour alone. They routinely disagree, which is the point -
+  a record can be complete and poorly sourced, or thin and well sourced.
+* **Every specification** shows how many independent domains reported that
+  exact value, so a figure read off one page is visibly not the same claim as
+  one four sites agree on.
+* **Every source** carries its tier (manufacturer, distributor, retail, video
+  or forum) and whether it cleared the trust bar and was actually read for
+  facts. Opening *Why this score* breaks the relevance number into the five
+  weighted signals that produced it, as a stacked contribution bar with the
+  unearned remainder left visible.
+* **The query that was run** is printed under the record, so a thin result can
+  be told apart from a badly phrased search.
+
+Other conveniences: four one-click sample products, inline field validation,
+per-field copy buttons, a session history of everything researched so far,
+`Cmd`/`Ctrl` + `Enter` to submit, and a theme toggle that remembers its
+setting.
+
+Accessibility and print are both handled: the colour palette is validated for
+colour-vision deficiency, status is never carried by colour alone, motion
+respects `prefers-reduced-motion`, and `Print report` produces a clean
+paper layout with the page furniture stripped out.
 
 ## 🏗️ Architecture
 
@@ -180,22 +215,15 @@ python -m http.server 5500
 
 Then visit `http://127.0.0.1:5500/index.html`.
 
-The page calls the backend at `http://127.0.0.1:8000`. If you run the backend on
-a different host or port, update `API_BASE` at the top of the `<script>` block in
-`index.html`.
+The page calls the backend on its own origin first and falls back to
+`http://127.0.0.1:8000`. If you run the backend on a different host or port,
+update `DEV_FALLBACK` at the top of the `<script>` block in `index.html`.
 
-On load the page calls `/health` and shows a banner only if the backend is
-unreachable.
+On load the page calls `/health` and shows the result in the status pill in the
+top right, with a banner only if the backend is unreachable.
 
-Enter a product's:
-
-* Brand
-* MPN
-* Description
-
-Then click:
-
-**Generate Product Intelligence**
+Enter a product's brand, MPN and description - or click one of the sample
+chips - then press **Generate record** (or `Cmd`/`Ctrl` + `Enter`).
 
 ## 📈 Scoring
 
@@ -240,6 +268,24 @@ The system can return:
 * Confidence score
 * Completeness score
 * Research sources
+
+## 🔌 Response shape
+
+`POST /product` returns the record the dashboard renders. Alongside the
+extracted data it reports how the result was reached:
+
+| Field | What it carries |
+|---|---|
+| `specification_support` | field name -> how many independent domains reported that exact value |
+| `quality.trusted_count` | how many sources cleared the trust bar and were read for facts |
+| `sources[].source_tier` | `manufacturer`, `distributor`, `retail`, `community` or `other` |
+| `sources[].relevance_signals` | the five raw signals behind `relevance`, before weighting |
+| `sources[].used_for_facts` | whether this source was read for specifications |
+| `meta.search_query` | the query actually sent to Tavily |
+| `meta.elapsed_ms` | wall-clock time for the whole pipeline |
+| `meta.research_configured` | whether a Tavily key was set, or the run used keyless mode |
+
+The full schema is browsable at `/docs`.
 
 ## 🚀 Deployment
 

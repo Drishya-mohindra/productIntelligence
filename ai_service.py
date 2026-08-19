@@ -381,6 +381,13 @@ def extract_specifications(sources):
 
     votes = {}
 
+    # Which domains reported the winning value, so the dashboard can show a
+    # specification's backing rather than presenting every field as equally
+    # certain. A value read off one page is not the same claim as one four
+    # independent sites agree on.
+
+    backing = {}
+
     for source in trusted_sources(sources):
 
         text = "{} {}".format(
@@ -390,13 +397,19 @@ def extract_specifications(sources):
 
         weight = 1 + source.get("relevance", 0) / 100
 
+        domain = source.get("domain") or source.get("url", "")
+
         for name, value in specifications_in(text).items():
 
             tally = votes.setdefault(name, {})
 
             tally[value] = tally.get(value, 0) + weight
 
+            backing.setdefault(name, {}).setdefault(value, set()).add(domain)
+
     specifications = {}
+
+    support = {}
 
     # Iterating the rules keeps the field order stable across products.
     for name, _unit, _bounds, _rules in SPEC_RULES:
@@ -406,12 +419,16 @@ def extract_specifications(sources):
             # Sources arrive highest relevance first, so on a tied vote the
             # value from the strongest source is the one already stored.
 
-            specifications[name] = max(
+            value = max(
                 votes[name].items(),
                 key=lambda entry: entry[1]
             )[0]
 
-    return specifications
+            specifications[name] = value
+
+            support[name] = len(backing[name][value])
+
+    return specifications, support
 
 
 def classify(description, text):
@@ -557,7 +574,7 @@ def enrich_product(brand, mpn, description, sources):
 
     applications = applications_for(category)
 
-    specifications = extract_specifications(sources)
+    specifications, spec_support = extract_specifications(sources)
 
     keywords = [
         brand,
@@ -581,7 +598,12 @@ def enrich_product(brand, mpn, description, sources):
             keywords
         ),
 
-        "source_count": len(sources)
+        "source_count": len(sources),
+
+        # How many results cleared TRUSTED_RELEVANCE and were actually read
+        # for facts. The gap between this and source_count is the part of the
+        # result set the extractor deliberately ignored.
+        "trusted_count": len(trusted_sources(sources))
     }
 
     features = list(detected_features)
@@ -601,7 +623,16 @@ def enrich_product(brand, mpn, description, sources):
             "title": source.get("title", "Untitled source"),
             "url": source.get("url", ""),
             "domain": source.get("domain", ""),
-            "relevance": source.get("relevance", 0)
+            "relevance": source.get("relevance", 0),
+
+            # Carried through from research so the dashboard can show what
+            # kind of page this is and which signals earned its score,
+            # instead of an unexplained number.
+            "source_tier": source.get("source_tier", "other"),
+            "relevance_signals": source.get("relevance_signals", {}),
+            "used_for_facts": (
+                source.get("relevance", 0) >= TRUSTED_RELEVANCE
+            )
         }
         for source in sources
     ]
@@ -628,6 +659,9 @@ def enrich_product(brand, mpn, description, sources):
         "applications": applications,
 
         "specifications": specifications,
+
+        # name -> how many independent domains reported this exact value.
+        "specification_support": spec_support,
 
         "keywords": keywords,
 

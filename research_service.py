@@ -94,23 +94,32 @@ def domain_of(url):
     return host
 
 
-def domain_weight(domain, brand):
+# The tier a domain falls into, and what that tier is worth. The label is
+# carried through to the response so the dashboard can say why a source ranks
+# where it does instead of showing a bare number.
+
+def classify_domain(domain, brand):
 
     brand_key = normalize(brand)
 
     if brand_key and brand_key in normalize(domain):
-        return 1.0
+        return 1.0, "manufacturer"
 
     if any(name in domain for name in DATASHEET_DOMAINS):
-        return 0.85
+        return 0.85, "distributor"
 
     if any(name in domain for name in RETAIL_DOMAINS):
-        return 0.60
+        return 0.60, "retail"
 
     if any(name in domain for name in LOW_SIGNAL_DOMAINS):
-        return 0.20
+        return 0.20, "community"
 
-    return 0.45
+    return 0.45, "other"
+
+
+def domain_weight(domain, brand):
+
+    return classify_domain(domain, brand)[0]
 
 
 def match_strength(term, title, content):
@@ -174,11 +183,13 @@ def score_source(source, brand, mpn):
         else 0.5
     )
 
+    weight, tier = classify_domain(source.get("domain", ""), brand)
+
     signals = {
         "semantic": round(semantic, 4),
         "mpn": match_strength(mpn, title, content),
         "brand": match_strength(brand, title, content),
-        "domain": domain_weight(source.get("domain", ""), brand),
+        "domain": weight,
         "specs": round(spec_density(title + " " + content), 4)
     }
 
@@ -187,7 +198,7 @@ def score_source(source, brand, mpn):
         for name, value in signals.items()
     )
 
-    return int(round(min(total, 1.0) * 100)), signals
+    return int(round(min(total, 1.0) * 100)), signals, tier
 
 
 def build_search_query(brand, mpn, description):
@@ -252,7 +263,7 @@ def rank_sources(results, brand, mpn):
 
     for source in results:
 
-        relevance, signals = score_source(
+        relevance, signals, tier = score_source(
             source,
             brand,
             mpn
@@ -260,6 +271,7 @@ def rank_sources(results, brand, mpn):
 
         source["relevance"] = relevance
         source["relevance_signals"] = signals
+        source["source_tier"] = tier
 
         ranked.append(source)
 
